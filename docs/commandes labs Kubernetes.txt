@@ -1,0 +1,296 @@
+==========================================================================
+LABS KUBERNETES - ORCHESTRATION (LAB 01 A LAB 04)
+Environnement : VM Ubuntu 24.04, Minikube (driver Docker, runtime containerd)
+Auteur : Firas Bouricha
+Depot Git : https://github.com/firas-bouricha/k8s-minikube-labs
+==========================================================================
+
+Chaine logique a retenir :
+  Hote Linux -> Docker (driver) -> Conteneur Minikube -> kubelet + apiserver
+  + containerd (runtime des Pods).
+  kubectl -> API Server -> CRI -> containerd -> conteneurs.
+
+
+--------------------------------------------------------------------------
+LAB 01 - Image Docker, Pod et cluster Minikube
+--------------------------------------------------------------------------
+
+[Installation]
+sudo apt update && sudo apt upgrade -y
+    -> Met a jour la liste des paquets et les paquets installes.
+sudo apt install -y docker.io
+    -> Installe Docker.
+sudo systemctl enable docker --now
+    -> Demarre Docker maintenant et a chaque demarrage de la machine.
+sudo usermod -aG docker $USER && newgrp docker
+    -> Autorise l'utilisateur a utiliser Docker sans sudo.
+docker --version / docker ps / docker images
+    -> Verifie Docker, les conteneurs actifs et les images locales.
+minikube version / kubectl version --client
+    -> Verifie les versions de Minikube et du client kubectl.
+git --version
+    -> Verifie l'installation de Git.
+
+[Cluster]
+minikube start --driver=docker
+    -> Cree le cluster Kubernetes local dans un conteneur Docker.
+minikube status
+    -> Affiche l'etat des composants (kubelet, apiserver, kubeconfig).
+kubectl get nodes
+    -> Liste les noeuds ; le noeud doit etre "Ready".
+kubectl cluster-info
+    -> Affiche l'adresse de l'API Server.
+
+[Fichier ~/.kube/config]
+ls ~/.kube/
+    -> Liste le dossier de configuration de kubectl.
+vim ~/.kube/config
+    -> Ouvre le fichier : clusters (adresse API), users (identifiants),
+       contexts (cluster + user), current-context (cluster actif).
+kubectl config get-contexts
+    -> Liste les contextes disponibles.
+kubectl config use-context minikube
+    -> Choisit le contexte "minikube".
+
+[Image Docker locale]
+Dockerfile :
+    FROM nginx:alpine
+    COPY index.html /usr/share/nginx/html/index.html
+index.html :
+    <h1>Bienvenue sur votre premier conteneur Docker !</h1>
+
+docker build -t demo-web:1.0 .
+    -> Construit l'image demo-web:1.0.
+docker images | grep demo-web
+    -> Verifie que l'image existe.
+docker run -d -p 8080:80 demo-web:1.0
+    -> Lance un conteneur de test (port 8080 de la machine -> port 80).
+curl http://localhost:8080
+    -> Teste la page web.
+docker rm -f $(docker ps -aq)
+    -> Arrete et supprime les conteneurs de test.
+
+[Charger l'image dans Minikube]
+minikube image load demo-web:1.0
+    -> Copie l'image de Docker vers le cluster.
+minikube image ls | grep demo-web
+    -> Verifie que l'image est visible dans le cluster.
+
+[Deployer un Pod]
+kubectl run demo-web --image=demo-web:1.0 --port=80 --image-pull-policy=Never
+    -> Cree un Pod avec l'image locale (Never = pas de telechargement).
+kubectl get pods -o wide
+    -> Liste les Pods avec leur IP et leur noeud.
+kubectl logs demo-web
+    -> Affiche les journaux du conteneur.
+kubectl port-forward pod/demo-web 8080:80
+    -> Cree un tunnel temporaire machine:8080 -> Pod:80.
+curl http://localhost:8080   (dans un second terminal)
+    -> Teste l'application a travers le tunnel.
+
+[Observation]
+minikube image ls
+    -> Liste les images du cluster.
+kubectl get all -o wide
+    -> Liste tous les objets (Pods, Services...) avec details.
+kubectl describe pod demo-web
+    -> Detaille le Pod ; la section "Events" sert au diagnostic.
+kubectl cluster-info dump | grep demo-web -A5
+    -> Cherche demo-web dans l'etat complet du cluster.
+
+[Git]
+git init -b main
+    -> Cree le depot local avec la branche "main".
+git config --global user.name "Firas Bouricha"
+git config --global user.email "firas.bouricha@ynov.com"
+    -> Definit l'identite des commits.
+git add <dossier>
+    -> Prepare les fichiers a enregistrer.
+git commit -m "<message>"
+    -> Enregistre une version.
+git remote add origin https://github.com/firas-bouricha/k8s-minikube-labs.git
+    -> Relie le depot local au depot GitHub.
+git pull origin main --rebase
+    -> Recupere les commits distants et place les miens apres.
+git push -u origin main
+    -> Envoie le code sur GitHub (identifiant + token d'acces personnel).
+git status / git log --oneline
+    -> Verifie l'etat et l'historique.
+
+
+--------------------------------------------------------------------------
+LAB 02 - Du Docker Compose a Kubernetes
+--------------------------------------------------------------------------
+
+Correspondance Compose -> Kubernetes :
+  services      -> Deployments + Services
+  ports         -> Service.spec.ports
+  environment   -> ConfigMap / Secret + envFrom
+  volumes       -> PersistentVolumeClaim (vu plus tard)
+
+minikube ssh
+ps aux | grep containerd
+exit
+    -> Entre dans le noeud Minikube, prouve que containerd execute les Pods,
+       puis ressort.
+
+kubectl create configmap web-config --from-literal=DB_HOST=db --from-literal=DB_USER=app
+    -> Stocke les variables non sensibles.
+kubectl create secret generic db-secret --from-literal=DB_PASS=example --from-literal=POSTGRES_PASSWORD=example
+    -> Stocke les informations sensibles.
+kubectl get configmaps / kubectl get secrets
+    -> Verifie leur creation.
+
+kubectl apply -f db-deploy.yaml
+    -> Cree le Deployment PostgreSQL (1 replica, secret en variables).
+kubectl apply -f db-svc.yaml
+    -> Cree le Service interne "db" (port 5432, ClusterIP).
+kubectl apply -f web-deploy.yaml
+    -> Cree le Deployment web (2 replicas, ConfigMap + Secret en variables).
+kubectl apply -f web-svc.yaml
+    -> Cree le Service web de type NodePort (port 5000).
+kubectl get pods -o wide / kubectl describe pod -l app=web
+    -> Observe les Pods et leurs evenements.
+minikube service web --url
+    -> Affiche l'URL d'acces au Service.
+kubectl get all
+    -> Vue d'ensemble : 2 Pods web, 1 Pod db, Services.
+
+[Observations rencontrees]
+- Les Pods web sont restes en "CreateContainerConfigError" tant que la
+  ConfigMap et le Secret n'existaient pas (erreur : configmap "web-config"
+  not found). Ils doivent etre crees AVANT les Deployments.
+- Correction : creer la ConfigMap et le Secret, puis
+  kubectl rollout restart deployment web
+- Le test HTTP sur le port 5000 echoue : l'image demo-web:1.0 est nginx
+  (port 80) et l'application du port 5000 n'est pas fournie par l'enonce.
+  Les Pods, le Service et les Endpoints (10.244.0.x:5000) sont corrects.
+
+
+--------------------------------------------------------------------------
+LAB 03 - Dashboard, kubectl et runtime containerd
+--------------------------------------------------------------------------
+
+minikube addons enable dashboard
+    -> Active l'interface web du cluster.
+minikube addons enable metrics-server
+    -> Active la collecte CPU / memoire des Pods et noeuds.
+minikube dashboard --url
+    -> Lance le tunnel du Dashboard et affiche l'URL (a laisser actif).
+ssh -N -L <port>:127.0.0.1:<port> firas@192.168.1.248
+    -> Tunnel SSH depuis le PC pour ouvrir le Dashboard dans son navigateur.
+
+Menu du Dashboard et equivalent kubectl :
+  Workloads > Pods          -> kubectl get pods
+  Services                  -> kubectl get svc
+  Config Maps               -> kubectl get configmaps
+  Secrets                   -> kubectl get secrets
+  Cluster > Namespaces      -> kubectl get namespaces
+
+Deploiement de Mailpit (formulaire du Dashboard, equivalent CLI) :
+kubectl create deployment mailpit --image=axllent/mailpit
+    -> Cree le Deployment Mailpit.
+
+Suivi : deployments > replicasets > pods
+kubectl get deployments / kubectl describe deployment mailpit
+kubectl get replicasets
+kubectl logs deployment/mailpit
+kubectl scale deployment mailpit --replicas=2
+    -> Passe a 2 Pods (scaling).
+kubectl set image deployment/mailpit mailpit=axllent/mailpit:latest
+    -> Declenche un rolling update : nouveau ReplicaSet, anciens Pods arretes.
+kubectl rollout status deployment/mailpit
+    -> Suit la mise a jour.
+
+kubectl get namespaces (ou kubectl get ns)
+    -> Liste les espaces de noms (default, kube-system, ...).
+kubectl get all -n kube-system
+    -> Liste les objets techniques du cluster.
+kubectl get nodes -o wide
+    -> Affiche IP, OS, noyau et moteur de conteneurs (containerd).
+
+Moteur containerd (apres "minikube ssh") :
+sudo ctr namespace ls
+    -> Namespaces internes de containerd (k8s.io = Kubernetes).
+sudo ctr -n k8s.io containers ls
+    -> Conteneurs de Kubernetes, vue bas niveau.
+sudo crictl ps
+    -> Conteneurs de Kubernetes, vue lisible via l'interface CRI.
+sudo crictl ps --label=io.kubernetes.container.name=etcd
+    -> Filtre le conteneur etcd (base de donnees du plan de controle).
+sudo crictl inspect <ID>
+    -> Detail JSON d'un conteneur (etat, image, labels, volumes).
+
+Outils : ctr (bas niveau, debug) / crictl (diagnostic Kubernetes) /
+         kubectl (gestion du cluster).
+
+
+--------------------------------------------------------------------------
+LAB 04 - Gestion d'une application avec kubectl
+--------------------------------------------------------------------------
+
+[Partie 1 - Deployment]
+kubectl get deployment
+    -> Liste les Deployments.
+kubectl delete deployment mailpit
+    -> Supprime le Deployment (les Pods passent en Terminating).
+kubectl create deployment mailpit --image=axllent/mailpit
+    -> Recree le Deployment ; label automatique app=mailpit.
+kubectl get deployment -o wide
+    -> Ajoute conteneurs, images et selecteur de labels.
+kubectl describe deployment mailpit
+    -> Strategie (RollingUpdate), image, conditions, evenements.
+kubectl get replicaset
+kubectl describe rs <nom-du-replicaset>
+    -> Le ReplicaSet maintient le nombre de Pods et garde l'historique.
+kubectl get pods / kubectl get pods --watch
+    -> Liste les Pods ; --watch suit les changements en direct.
+kubectl describe pod <nom-du-pod>
+    -> IP, noeud, proprietaire (ReplicaSet), evenements.
+kubectl logs <nom-du-pod>
+    -> Journaux : SMTP sur 1025, interface web sur 8025.
+kubectl port-forward deployment/mailpit 8025
+    -> Tunnel temporaire vers l'interface web (reste valable si le Pod change).
+ssh -N -L 8025:127.0.0.1:8025 firas@192.168.1.248
+    -> Depuis le PC, pour ouvrir http://127.0.0.1:8025 dans son navigateur.
+
+[Partie 2 - Service]
+kubectl expose deployment/mailpit --port 1025,8025
+    -> Cree un Service stable (nom DNS fixe, repartition de charge).
+kubectl get svc mailpit
+    -> Affiche le Service et son ClusterIP.
+kubectl exec -it deployment/mailpit -- sh
+    -> Ouvre un shell dans le Pod.
+getent hosts mailpit
+    -> Prouve la resolution DNS interne : mailpit.default.svc.cluster.local.
+kubectl debug <pod> -it --image=alpine
+    -> Conteneur de debogage temporaire (si le Pod n'a pas de shell).
+kubectl run -it --rm test-mailpit --image=alpine sh
+    -> Pod jetable ; nslookup mailpit y teste le DNS du cluster.
+
+[Resilience et scalabilite]
+kubectl scale deployment mailpit --replicas=2
+    -> Passe a 2 Pods (resilience, capacite).
+kubectl get deployment mailpit
+    -> Doit afficher 2/2.
+kubectl get pods -l app=mailpit
+    -> Liste les Pods du label app=mailpit.
+kubectl scale deployment mailpit --replicas=0
+    -> Arret complet de l'application (economie de ressources).
+kubectl scale deployment mailpit --replicas=1
+    -> Relance l'application.
+
+
+--------------------------------------------------------------------------
+ECARTS PAR RAPPORT AUX ENONCES DES LABS
+--------------------------------------------------------------------------
+1. Le cluster utilise containerd : "eval $(minikube docker-env)" provoque
+   une erreur (404 page not found) au "docker build". Solution retenue :
+   construire l'image avec Docker puis "minikube image load demo-web:1.0",
+   ou directement "minikube image build -t demo-web:1.0 .".
+2. VirtualBox du Lab 01 non installe : inutile avec le driver Docker.
+3. L'adresse GitLab du Lab 01 est fictive : depot GitHub utilise a la place.
+4. Lab 02 : application du port 5000 non fournie (voir observations du Lab 02).
+5. Lens (Lab 02) : Dashboard Kubernetes utilise a la place sur la VM sans ecran.
+6. L'image axllent/mailpit contient un shell : "kubectl exec ... -- sh"
+   fonctionne, la section "pas de shell" du Lab 04 est donc facultative.
